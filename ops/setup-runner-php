@@ -1,0 +1,31 @@
+#!/bin/bash
+# ops-only, idempotent. Run against the GitHub *runner host* (the machine with the `self-hosted, lunova` runners), NOT the deploy server.
+# The shared workflow's "Verify PHP" step looks for /usr/local/lib/lunova/php/<ver>/php on the runner and fails with
+# "This self-hosted runner has PHP 8.3, but <site> needs PHP 8.4" when a version is missing. This installs 8.3, 8.4 and 8.5 (CLI only,
+# no FPM: the runner only builds) with the extensions Laravel/composer need, composer, and the same shim layout as ops/setup-php-versions.
+# The system default `php` stays 8.3 (the workflow puts the right shim first on PATH).
+# Usage:  ops/setup-runner-php <ssh-host-of-the-runner>      (Ubuntu/Debian host with sudo; needs the ondrej/php PPA on Ubuntu)
+# sudo may ask for the login password on the runner host: the script uses ssh -t so you can type it once (sudo then caches it).
+set -euo pipefail
+HOST="${1:?usage: ops/setup-runner-php <ssh-host-of-the-runner>}"
+ssh -t "$HOST" 'set -e
+. /etc/os-release
+if [ "$ID" = ubuntu ] && ! grep -rqs "ondrej/php" /etc/apt/sources.list.d; then
+  sudo apt-get update -qq --allow-releaseinfo-change && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends software-properties-common
+  sudo add-apt-repository -y ppa:ondrej/php
+fi
+sudo apt-get update -qq --allow-releaseinfo-change
+EXT="cli mbstring xml curl zip bcmath intl gd sqlite3 mysql pgsql opcache"
+for v in 8.3 8.4 8.5; do
+  PKGS=""; for e in $EXT; do PKGS="$PKGS php$v-$e"; done
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PKGS \
+    || { echo "php$v not installable here, skipping"; continue; }
+  sudo install -d /usr/local/lib/lunova/php/$v
+  sudo ln -sfn /usr/bin/php$v /usr/local/lib/lunova/php/$v/php
+done
+command -v composer >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends composer unzip git
+sudo update-alternatives --set php /usr/bin/php8.3 2>/dev/null || true
+for v in 8.3 8.4 8.5; do
+  [ -x /usr/local/lib/lunova/php/$v/php ] && /usr/local/lib/lunova/php/$v/php -r "echo PHP_VERSION, \" ok\n\";"
+done
+composer --version'
