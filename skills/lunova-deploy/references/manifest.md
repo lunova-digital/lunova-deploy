@@ -5,11 +5,12 @@ Lives at the repo root. Read by the shared workflow with `yq`. Unknown keys are 
 | key | required | meaning |
 |---|---|---|
 | `site` | yes | Unique site id: lowercase letters/digits/hyphens, 2-41 chars, starts with a letter. Reserved: default, caddy, registry, lunova, admin, root, deploy, ops. A site is bound to the first repo AND branch that registers it. |
-| `type` | yes | `static`, `spa`, `node`, `python`, `laravel`, `docker`, `service` |
+| `type` | yes | `static`, `spa`, `node`, `python`, `go`, `laravel`, `docker`, `service` |
 | `domains` | yes (not for `service`) | List of hostnames. Each needs a DNS A record to the server IP before TLS can be issued. A domain can belong to one site only. |
 | `root` | static/spa | Folder to serve inside the release (e.g. `dist`). Default: release root. |
-| `start` | node/python | Command that listens on `127.0.0.1:$PORT`. No `'`, `%` or newlines. Example: `node server.js`, `.venv/bin/gunicorn app:app -b 127.0.0.1:$PORT`. |
+| `start` | node/python (go: optional) | Command that listens on `127.0.0.1:$PORT`. For `go` it defaults to `./main`, the binary CI builds. No `'`, `%` or newlines. Example: `node server.js`, `.venv/bin/gunicorn app:app -b 127.0.0.1:$PORT`. |
 | `php` / `node` | no | `php` (laravel): runtime and CI build version, `"8.3"` (default), `"8.4"` or `"8.5"`; changing it on a registered site moves it to that PHP-FPM pool on the next deploy. `node`: version for the CI build (setup-node). |
+| `go` | no | `go` sites: Go version for the CI build (`"1.23"`); default is the `go` line of `go.mod`. The binary is built in CI (`CGO_ENABLED=0 go build -o main .`, linux/amd64) and uploaded with the project's `public/`, `resources/` and `storage/`. See stacks.md. |
 | `build` | no | Commands CI runs before upload. If omitted: laravel = `composer install --no-dev ...`; node/spa/static = `npm ci` + `npm run build --if-present` when `package.json` exists. |
 | `hooks` | no | Commands run **on the server inside the new release before it goes live**. A failure aborts the release and the live site is unchanged. Omit for per-type defaults, `[]` for none. Defaults: laravel = migrate, config/route/view/event cache, storage:link; node = `npm ci --omit=dev`; python = venv + pip install. |
 | `health_path` | no | Path that must return 2xx/3xx after switching. Default `/`. Failing = automatic rollback. |

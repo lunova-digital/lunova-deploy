@@ -19,6 +19,22 @@ No server runtime needed. `type: spa` rewrites unknown paths to `/index.html`. S
 ## python
 Python 3.12 is available. Manifest: `type: python`, `start: .venv/bin/gunicorn app:app -b 127.0.0.1:$PORT`. Default hooks create `.venv` and install `requirements.txt` (gunicorn must be in it). System libraries go in `packages:`; a database is created like for Laravel (`database:`).
 
+## go (Goravel, Gin, Fiber, any Go HTTP server; with or without a database)
+CI compiles the app (the server has no Go toolchain and only 2 GB RAM), uploads the binary with the project's files and the server runs it as a service on a loopback port behind Caddy (TLS, domain), health-checked and auto-rolled-back like a node site.
+Manifest: `type: go`, `database: mysql|postgres|sqlite` (optional; server creates DB + user + generated password), `go: "1.23"` (optional; default = the `go` line of `go.mod`), `start:` (optional; default `./main`).
+**Default build** (when `build:` is omitted): `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o main .` Put the `main` package in the repo root, or set your own `build:` that writes `./main` (e.g. `go build -o main ./cmd/server`). A project that needs cgo (e.g. SQLite through `mattn/go-sqlite3`) must set its own `build:` without `CGO_ENABLED=0`, or use a pure-Go SQLite driver.
+**What the server gives the process**: `PORT`/`HOST` and also `APP_PORT`/`APP_HOST` (Goravel's names; the server's port always wins over a copied `.env.example`), `DB_CONNECTION` (`mysql`, `postgres` or `sqlite`; for PostgreSQL the server writes `postgres`, Goravel's name, not Laravel's `pgsql`), `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, plus `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://<first domain>` and a generated 32-character `APP_KEY` (only when none is sealed). `.env` in the release is a link to the server's env file, so the app reads it from its working directory as usual.
+**Goravel**: detected by the `artisan` file in the project root. With `database:` set, the default hook is `./main artisan migrate` (runs on the server inside the new release before it goes live; a failure leaves the live site untouched). `storage/` (logs, uploaded files) is kept outside the release in `shared/storage` and survives deploys. `public/` and `resources/` (views, lang) are uploaded with the binary. Seal secrets that have no safe default (`JWT_SECRET`, mail, payment keys) with `scripts/lunova-seal`; do not commit `.env`.
+Example:
+```yaml
+site: shop
+type: go
+domains: [shop.example.com]
+database: postgres
+health_path: /          # must answer 2xx/3xx, e.g. a Goravel route that returns 200
+```
+Not supported: queue workers and schedulers as separate services (`queue:`/`scheduler:` are Laravel-only; run Goravel's `schedule`/`queue` inside the one process or ask ops), several processes per site.
+
 ## docker (public site from your own Dockerfile)
 The project's own `Dockerfile` is built **in CI** (never on the server: 2 GB RAM), shipped to the server as an image archive and run in a **rootless** Docker daemon owned by `deploy` (a container escape is `deploy`, not root). Caddy gives it the domain and TLS and reverse-proxies to `127.0.0.1:<auto port>`; the container is published on loopback only. Manifest: `type: docker`, `domains`, `container_port` (the port the app listens on inside the container, required), optional `dockerfile` (default `Dockerfile`), `context` (default `.`), `env` (fixed, non-secret), `volumes` (`name:/path`, named volumes only, max 4, kept across releases), `memory_mb` (default 512, max 1024), `health_path`. Secrets go in `.lunova/env.sealed`. The app receives `PORT=<container_port>` unless it sets its own. Deploy = load image, swap container, health check, switch; a failed start or health check puts the previous container back. Only the image is uploaded, never the source tree. Not supported: `database:` (the container cannot reach the server DB; use the app's own database via sealed env), docker-compose, privileged/host-network/host mounts. Needs ops once: `ops/setup-docker-rootless` (ops request #7). Use `mode=check` to see `docker_rootless: True`.
 

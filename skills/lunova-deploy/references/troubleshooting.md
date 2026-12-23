@@ -21,6 +21,11 @@
 | `DB_x is managed by the server` | a sealed patch tried to set DB_* | remove DB_* from the patch; the server generates them |
 | `could not install <pkg>` / `not deployment tooling` | apt refused or the package does not exist | fix the name in `packages:`, or ops request #2 |
 | `needs PHP extension '<x>' which Lunova does not know` | extension not in the installer's map | add its apt package to `packages:` |
+| `go: command not found` / `cannot find main module` / `no Go files` during Build | no `go.mod`, or the `main` package is not in the repo root | commit `go.mod`; set `build:` to e.g. `go build -o main ./cmd/server` (it must write `./main`) |
+| `cgo` / `gcc: executable file not found` / `Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo` | the default build is static (`CGO_ENABLED=0`) and the app uses a cgo driver | use a pure-Go driver, or set your own `build:` without `CGO_ENABLED=0` |
+| `health check failed (... Connection refused)` for a Go site, logs show `connection ... not found` | `DB_CONNECTION` the app does not know, or `database:` missing so no `DB_*` exists | set `database:`; Goravel needs `mysql`, `postgres` or `sqlite` (the server maps `pgsql` to `postgres`) |
+| Go site starts on the wrong port / health check refused | the app hard-codes its listen address | read `APP_PORT` or `PORT` (and `APP_HOST`/`HOST`); never bind `:3000` or `0.0.0.0` |
+| `APP_KEY` / `invalid key size` from Goravel | a sealed `APP_KEY` that is not 32 characters | remove it (the server generates a 32-char key) or seal exactly 32 characters |
 | queued jobs/mail never sent | `queue: true` missing | add `queue: true`, redeploy |
 | scheduled task never runs | `scheduler: true` missing | add `scheduler: true`, redeploy |
 | 500 right after deploy, `rolled back` | see `logs` mode | `gh workflow run lunova-deploy.yml -f mode=logs` |

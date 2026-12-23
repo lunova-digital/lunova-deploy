@@ -113,6 +113,7 @@ jobs:
             echo "HTTP_ONLY=$(yq -r '.http_only // false' "$MANIFEST")"
             echo "PHP_VERSION=$(yq -r '.php // ""' "$MANIFEST")"
             echo "NODE_VERSION=$(yq -r '.node // ""' "$MANIFEST")"
+            echo "GO_VERSION=$(yq -r '.go // ""' "$MANIFEST")"
             echo "KEEP_NODE_MODULES=$(yq -r '.include_node_modules // false' "$MANIFEST")"
           } >> "$GITHUB_ENV"
 
@@ -238,6 +239,15 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
+      # Go: the binary is compiled here in CI (the server has no Go toolchain and only 2 GB RAM). The version comes from `go:` in the
+      # manifest, else from the `go` line of go.mod.
+      - uses: actions/setup-go@v5
+        if: env.MODE == 'deploy' && env.TYPE == 'go'
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
+          cache: false
+
       - name: Build
         if: env.MODE == 'deploy'
         run: |
@@ -247,6 +257,9 @@ jobs:
             case "$TYPE" in
               laravel) cmds=("composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction") ;;
               node|spa|static) cmds=("[ ! -f package.json ] || npm ci" "[ ! -f package.json ] || npm run build --if-present") ;;
+              # static linux/amd64 binary named `main` in the project root (what the server's default `start: ./main` runs); Goravel's
+              # public/, resources/ and storage/ are uploaded with it. A project that needs cgo (e.g. SQLite) sets its own `build:`.
+              go) cmds=("CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o main .") ;;
               python|service|docker) cmds=() ;;
             esac
           else
@@ -480,6 +493,7 @@ jobs:
             echo "HTTP_ONLY=$(yq -r '.http_only // false' "$MANIFEST")"
             echo "PHP_VERSION=$(yq -r '.php // ""' "$MANIFEST")"
             echo "NODE_VERSION=$(yq -r '.node // ""' "$MANIFEST")"
+            echo "GO_VERSION=$(yq -r '.go // ""' "$MANIFEST")"
             echo "KEEP_NODE_MODULES=$(yq -r '.include_node_modules // false' "$MANIFEST")"
           } >> "$GITHUB_ENV"
 

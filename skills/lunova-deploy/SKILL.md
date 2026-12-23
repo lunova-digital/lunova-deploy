@@ -38,7 +38,7 @@ git push -> GitHub Actions runs the shared workflow lunova-digital/lunova-deploy
 
 ### 1. Discover (read-only, no questions yet)
 - **Owner gate** (rule 4): `git remote get-url origin`, `gh repo view --json owner,isPrivate,defaultBranchRef`. Also `gh auth status` (they need push rights to the repo; nothing else).
-- **Stack**: `composer.json` (Laravel? `ext-*`, PHP), `package.json` (framework, build script, node engine), `requirements.txt`/`pyproject.toml`, static `index.html`. Pick the site type from `references/stacks.md`.
+- **Stack**: `composer.json` (Laravel? `ext-*`, PHP), `package.json` (framework, build script, node engine), `requirements.txt`/`pyproject.toml`, `go.mod` (Go; an `artisan` file next to it and `github.com/goravel/framework` in `go.mod` = Goravel: `type: go`, see `references/stacks.md`), static `index.html`. Pick the site type from `references/stacks.md`.
 - **Runtime needs**: `.env.example` names, `DB_CONNECTION` default and `config/database.php`, queue (`QUEUE_CONNECTION`, jobs), scheduler (`routes/console.php` / `Kernel`), uploads (`storage/app/public`), anything needing extra apt packages (imagemagick, ffmpeg, pdf tools).
 - **Today's deploy**: `.github/workflows/*`, deploy scripts, FTP/rsync/SSH actions, other hosts. Note risks (plaintext credentials in workflows: quote file and line, never the value).
 - **Branches**: `git branch -r`, default branch, any of main/master/develop/rhodium/laravel/production.

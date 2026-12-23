@@ -6,7 +6,7 @@ Layout: /srv/sites/<site>/{releases/<id>,current,shared}, /etc/caddy/sites/<site
         ~/.config/systemd/user/site-<site>.service, /srv/registry/sites/<site>.json
 All output is human readable; machine-readable results are printed as a final `RESULT {json}` line.
 """
-import argparse, gzip, hashlib, ipaddress, json, os, re, secrets, shlex, shutil, socket, sqlite3, subprocess, sys, time, urllib.request
+import argparse, gzip, hashlib, ipaddress, json, os, re, secrets, shlex, shutil, socket, sqlite3, string, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 # Verified caller identity, exported by lunova-gate from the GitHub OIDC token. Unset when ops run this directly.
@@ -21,7 +21,8 @@ UNITS = Path.home() / ".config/systemd/user"
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
 HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-TYPES = ("static", "spa", "node", "python", "laravel", "service", "docker")
+TYPES = ("static", "spa", "node", "python", "go", "laravel", "service", "docker")
+PROCESS_TYPES = ("node", "python", "go")   # sites that are one long-running process behind Caddy (a systemd user service on a loopback port)
 # --- v10: tenancy (one wildcard name + a platform host served by one app), seeders, tasks, privileged modes -------------------------
 WILDCARD_RE = re.compile(r"^\*\.(?=.{1,250}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 CERT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,60}$")
@@ -63,7 +64,15 @@ DEFAULT_HOOKS = {
                 "php artisan view:cache", "php artisan event:cache", "php artisan storage:link --force"],
     "node": ["npm ci --omit=dev"],
     "python": ["python3 -m venv .venv", ".venv/bin/pip install -q -r requirements.txt"],
+    "go": [],   # a Go site ships a compiled binary (built in CI); see go_default_hooks() for the Goravel migration hook
 }
+GO_START = "./main"                 # the binary CI builds (`go build -o main .`)
+GO_MIGRATE_HOOK = "[ ! -f artisan ] || ./main artisan migrate"   # Goravel projects have an `artisan` file; a plain Go app is left alone
+
+
+def go_default_hooks(database):
+    """Goravel: run its migrations before the release goes live, but only when the site has a database."""
+    return [GO_MIGRATE_HOOK] if database else []
 
 
 def die(msg, code=1):
@@ -276,7 +285,7 @@ def render_caddy(site, d):
         body = f"\troot * {cur}/{d.get('root', '').strip('/')}".rstrip("/") + "\n\tencode zstd gzip\n"
         if t == "spa": body += "\ttry_files {path} /index.html\n"
         body += "\tfile_server\n"
-    elif t in ("node", "python", "docker"):
+    elif t in (*PROCESS_TYPES, "docker"):
         body = f"\tencode zstd gzip\n\treverse_proxy 127.0.0.1:{d['port']}\n"
     else:  # laravel
         body = (f"\troot * {cur}/public\n\tencode zstd gzip\n\tphp_fastcgi unix/{php_socket(php_ver(d))} {{\n"
@@ -308,9 +317,12 @@ def render_service_caddy(site, d, pw_hash):
 
 def render_unit(site, d):
     start = d["start"]
+    # Goravel (and most Go frameworks) read their own names for host/port: give both. EnvironmentFile wins over Environment= in
+    # systemd, so build_env also writes the same values into the env file (a copied .env.example must not move the port).
+    extra = f" APP_HOST=127.0.0.1 APP_PORT={d['port']}" if d["type"] == "go" else ""
     return (f"[Unit]\nDescription=Lunova site {site}\nAfter=network.target\n\n[Service]\n"
             f"WorkingDirectory=/srv/sites/{site}/current\nEnvironmentFile=-/srv/sites/{site}/shared/.env\n"
-            f"Environment=PORT={d['port']} HOST=127.0.0.1\nExecStart=/usr/bin/bash -c 'exec {start}'\n"
+            f"Environment=PORT={d['port']} HOST=127.0.0.1{extra}\nExecStart=/usr/bin/bash -c 'exec {start}'\n"
             f"Restart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n")
 
 
@@ -428,7 +440,7 @@ def seed_env(site, d, rel):
     Order of precedence: values the developer sealed > server defaults > the repo's .env.example."""
     shared = SITES / site / "shared"; base = shared / ".env.base"
     kv = parse_env(base.read_text()) if base.exists() else {}
-    if d["type"] == "laravel":
+    if d["type"] in ("laravel", "go"):   # Go: Goravel's names (harmless for another Go app); set BEFORE .env.example so its APP_ENV=local cannot win
         scheme = "http" if d.get("http_only") else "https"
         defaults = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_URL": f"{scheme}://{d['domains'][0]}"}
         for k, v in defaults.items(): kv.setdefault(k, v)
@@ -437,7 +449,14 @@ def seed_env(site, d, rel):
         for k, v in parse_env(ex.read_text()).items(): kv.setdefault(k, v)
     if d["type"] == "laravel" and not kv.get("APP_KEY"):
         kv["APP_KEY"] = "base64:" + __import__("base64").b64encode(secrets.token_bytes(32)).decode()
+    if d["type"] == "go" and not kv.get("APP_KEY"):   # Goravel: 32 characters (AES-256), like `artisan key:generate`
+        kv["APP_KEY"] = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(32))
     if kv: write_secret(base, dump_env(kv))
+
+
+def site_record(site):
+    try: return json.loads(reg_path(site).read_text())
+    except (OSError, ValueError): return {}
 
 
 def build_env(site):
@@ -448,6 +467,13 @@ def build_env(site):
     if dbf.exists():
         for k in DB_KEYS: kv.pop(k, None)
         kv.update(parse_env(dbf.read_text()))
+    d = site_record(site)
+    if d.get("type") == "go":
+        # Goravel calls the PostgreSQL connection "postgres" (Laravel's "pgsql" would fail at boot: "connection not found")
+        if kv.get("DB_CONNECTION") == "pgsql": kv["DB_CONNECTION"] = "postgres"
+        # The listen address is the server's decision, never the repo's .env.example (Goravel ships APP_PORT=3000, and the
+        # systemd EnvironmentFile wins over Environment=, so a copied value would silently move the app off its port).
+        if d.get("port"): kv.update({"APP_HOST": "127.0.0.1", "APP_PORT": str(d["port"]), "HOST": "127.0.0.1", "PORT": str(d["port"])})
     write_secret(shared / ".env", dump_env(kv)); return True
 
 
@@ -831,13 +857,13 @@ def cmd_register(a):
             die(f"PHP {php} shim {php_bin(php)} not found: ops must run ops/setup-php-versions")
     d = {"site": a.site, "type": a.type, "domains": domains, "repo": a.repo or (old or {}).get("repo"),
          "root": a.root or "", "http_only": bool(a.http_only), "health_path": a.health_path,
-         "hooks": a.hook if a.hook is not None else DEFAULT_HOOKS.get(a.type, []),
+         "hooks": a.hook if a.hook is not None else (go_default_hooks(a.database) if a.type == "go" else DEFAULT_HOOKS.get(a.type, [])),
          "php": php if a.type == "laravel" else None, "database": a.database, "queue": bool(a.queue), "scheduler": bool(a.scheduler), "packages": sorted(set(pkgs)),
          "branch": branch, "tenancy": tenancy, "seeders": seeders, "tasks": tasks}
     if (a.queue or a.scheduler) and a.type != "laravel": die("--queue/--scheduler are only supported for laravel sites")
-    if a.type in ("node", "python"):
-        if not a.start and not (old and old.get("start")): die("--start is required for node/python sites")
-        start = a.start or old["start"]
+    if a.type in PROCESS_TYPES:
+        if not a.start and not (old and old.get("start")) and a.type != "go": die("--start is required for node/python sites")
+        start = a.start or (old or {}).get("start") or GO_START
         if re.search(r"['\n%\r]", start): die("start command must not contain ', %, or newlines")
         d["start"] = start
         used = {x.get("port") for s, x in sites.items() if s != a.site}
@@ -899,7 +925,7 @@ def cmd_register(a):
     for sub in ("releases", "shared"): (base / sub).mkdir(parents=True, exist_ok=True)
     CADDY.mkdir(parents=True, exist_ok=True)
     (CADDY / f"{a.site}.caddy").write_text(render_caddy(a.site, d))
-    if a.type in ("node", "python"):
+    if a.type in PROCESS_TYPES:
         UNITS.mkdir(parents=True, exist_ok=True)
         (UNITS / f"site-{a.site}.service").write_text(render_unit(a.site, d))
         run(["systemctl", "--user", "daemon-reload"])
@@ -944,7 +970,7 @@ def restart(site, d):
     if d["type"] == "docker":
         cur = current_target(site)
         if cur and not docker_up(site, d, os.path.basename(cur)): die("container did not start")
-    if d["type"] in ("node", "python"):
+    if d["type"] in PROCESS_TYPES:
         run(["systemctl", "--user", "restart", f"site-{site}.service"])
     if d["type"] == "laravel":
         if d.get("queue"): run(["systemctl", "--user", "restart", f"site-{site}-queue.service"])
@@ -953,7 +979,7 @@ def restart(site, d):
 
 def health(site, d):
     path = d.get("health_path") or "/"
-    if d["type"] in ("node", "python", "docker"): url, hdr = f"http://127.0.0.1:{d['port']}{path}", {}
+    if d["type"] in (*PROCESS_TYPES, "docker"): url, hdr = f"http://127.0.0.1:{d['port']}{path}", {}
     elif d["type"] == "service": url, hdr = f"http://127.0.0.1:{d['host_port']}{path}", {}
     else: url, hdr = f"http://127.0.0.1{path}", {"Host": d["domains"][0]}
 
@@ -1039,6 +1065,15 @@ def cmd_release(a):
         if (rel / "storage").exists() and not (rel / "storage").is_symlink(): shutil.rmtree(rel / "storage")
         (rel / "storage").unlink(missing_ok=True); (rel / "storage").symlink_to(shared_storage)
         (rel / "bootstrap/cache").mkdir(parents=True, exist_ok=True)
+    if d["type"] == "go" and (rel / "artisan").exists():
+        # Goravel writes logs and uploaded files under storage/ (relative to the working directory = the release, which is replaced
+        # on every deploy). Keep it in shared/ like Laravel does, unless storage/ is a Go package of the app itself.
+        shared_storage = SITES / a.site / "shared" / "storage"
+        for sub in ("app", "logs"): (shared_storage / sub).mkdir(parents=True, exist_ok=True)
+        st = rel / "storage"
+        if not st.is_symlink() and not (st.is_dir() and any(st.rglob("*.go"))):
+            if st.exists(): shutil.rmtree(st)
+            st.symlink_to(shared_storage)
     if env.exists():
         (rel / ".env").unlink(missing_ok=True); (rel / ".env").symlink_to(env)
     prev = current_target(a.site)
@@ -1083,7 +1118,7 @@ def cmd_rollback(a):
 def cmd_status(a):
     check_name(a.site); d = load(a.site); cur = current_target(a.site)
     active = None
-    if d["type"] in ("node", "python"):
+    if d["type"] in PROCESS_TYPES:
         active = run(["systemctl", "--user", "is-active", f"site-{a.site}.service"], check=False).stdout.strip()
     code, url = health(a.site, d) if cur else (None, None)
     extra = {}
@@ -1184,7 +1219,7 @@ def cmd_list(a):
 def cmd_unregister(a):
     check_name(a.site); d = load(a.site, write=True)
     if not a.yes: die("refusing without --yes (this removes the site's Caddy config and service; data in /srv/sites is kept)")
-    if d["type"] in ("node", "python"):
+    if d["type"] in PROCESS_TYPES:
         run(["systemctl", "--user", "disable", "--now", f"site-{a.site}.service"], check=False)
         (UNITS / f"site-{a.site}.service").unlink(missing_ok=True); run(["systemctl", "--user", "daemon-reload"])
     if d["type"] == "docker" and docker_ready():
