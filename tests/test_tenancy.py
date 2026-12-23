@@ -553,16 +553,16 @@ class WorkflowShape(unittest.TestCase):
 
     def test_the_caller_template_exposes_every_mode_input_and_secret(self):
         t = yaml.safe_load((ROOT / "skills/lunova-deploy/templates/lunova-deploy.yml").read_text().replace("__BRANCH__", "main").replace("__WORKFLOW_REPO__", "o/r")
-                           .replace("__WORKFLOW_REF__", "v10").replace("__SELF_HOSTED__", "false"))
+                           .replace("__WORKFLOW_REF__", "v11").replace("__SELF_HOSTED__", "false"))
         opts = t[True]["workflow_dispatch"]["inputs"]["mode"]["options"]
         self.assertEqual(set(opts), {"deploy", "check", "rollback", "status", "logs", "backup", "run", "tenancy-setup", "reset-db", "bootstrap-admin"})
-        job = t["jobs"]["lunova"]; self.assertTrue(job["uses"].endswith("@v10"))
+        job = t["jobs"]["lunova"]; self.assertTrue(job["uses"].endswith("@v11"))
         wf = workflow()[True]["workflow_call"]
         for k in job["with"]: self.assertIn(k, wf["inputs"], k)
         self.assertEqual(set(job["secrets"]), set(wf["secrets"]))
         for k in wf["inputs"]:
             if k not in ("manifest",): self.assertIn(k, job["with"], k)
-        self.assertEqual(yaml.safe_load((ROOT / "skills/lunova-deploy/config.yml").read_text())["workflow_ref"], "v10")
+        self.assertEqual(yaml.safe_load((ROOT / "skills/lunova-deploy/config.yml").read_text())["workflow_ref"], "v11")
 
 
 class VerifyScript(unittest.TestCase):
